@@ -883,3 +883,17 @@ fn test_test_caching() {
     let rv = env.get_template("child.txt").unwrap().render(()).unwrap();
     assert_eq!(rv, "False");
 }
+
+/// A loop over a string knows its length, as Jinja2's does: `loop.length`,
+/// `loop.revindex`, `loop.revindex0` and `loop.last` are all answered.
+#[test]
+fn test_loop_over_string_has_length() {
+    let env = Environment::new();
+    let rv = env
+        .render_str(
+            "{% for c in 'héllo' %}{{ loop.length }}{{ loop.revindex }}{{ loop.revindex0 }}{{ loop.last }}|{% endfor %}",
+            (),
+        )
+        .unwrap();
+    assert_eq!(rv, "554False|543False|532False|521False|510True|");
+}

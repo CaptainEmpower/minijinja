@@ -4,6 +4,7 @@ All notable changes to MiniJinja are documented here.
 
 ## Unreleased
 
+* A loop over a string knows its length, as Jinja2's does: `loop.length`, `loop.revindex` and `loop.revindex0` are defined there, and `loop.last` is true on the last character. A string's iterator now reports an exact size hint.
 * Floats now render as Python's `str()` does, for Jinja2 compatibility: `nan` instead of `NaN`, and exponent notation outside `1e-4..1e16` (`1e+16`, `1e-05`) instead of every digit.
 
 ## 2.24.0
