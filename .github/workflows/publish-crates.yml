@@ -1,21 +1,157 @@
-name: Publish Crates
+name: publish-crates
 
+# Publishes this fork's `minijinja` crate to Artify tenant `captain` on
+# cargo.artify.monster, so debbie (CaptainEmpower/debbie#2873) can take it
+# from the registry instead of the git pin at 9fc95b6e. The version carries a
+# `+semcode.1` build-metadata suffix so the fork is never mistaken for the
+# upstream crates.io release of the same version.
+#
+# This file replaces the upstream "Publish Crates" workflow, which published
+# to crates.io: the fork publishes only to `captain`.
+#
+# Same shape as gents-contracts' publish-crate.yml:
+#
+# - **It publishes a named revision, unchanged.** `rev` must be a full SHA and
+#   an ancestor of `main`; the job checks it out and runs `cargo publish`
+#   without `--allow-dirty`, so each `.crate` names that commit with no dirty
+#   flag.
+# - **A version already on the registry is skipped, never overwritten.** A
+#   published version names one build.
+# - **Dry run is the default**: package and verify every crate, publish nothing.
+#   A pull request that touches a manifest, the lockfile, the cargo config or
+#   this file runs the same dry run on its head, so a change that would break
+#   the publish is seen before it merges rather than at dispatch time.
+# - **No stored registry secret.** The job trades its GitHub OIDC identity for
+#   a short-lived token; the tenant's binding for this repository grants write
+#   only to this workflow on `main`.
+#
+# `CRATES` is in dependency order. `cargo publish` with several `-p` publishes
+# them in one invocation, verifying each against the ones before it.
 on:
-  push:
-    tags:
-      - '**[0-9]+.[0-9]+.[0-9]+*'
+  workflow_dispatch:
+    inputs:
+      rev:
+        description: Commit to publish (full SHA, an ancestor of main)
+        required: true
+        type: string
+      dry_run:
+        description: Package and verify, publish nothing
+        type: boolean
+        default: true
   pull_request:
+    paths:
+      - "**/Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/config.toml"
+      - ".github/workflows/publish-crates.yml"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  # Never cancel an upload in flight: a cancelled publish is a version that
+  # may or may not exist.
+  group: publish-crates-${{ inputs.rev || github.run_id }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  CARGO_REGISTRIES_CAPTAIN_INDEX: sparse+https://cargo.artify.monster/t/captain/
+  CARGO_REGISTRIES_CAPTAIN_CREDENTIAL_PROVIDER: cargo:token
+  # Ordinary dependencies come from crates.io, which is what the lockfile
+  # records; say so, so that a `[registry] default` naming another registry in
+  # .cargo/config.toml cannot point a published crate's dependencies at it.
+  CARGO_REGISTRY_DEFAULT: crates-io
+  CRATES: "minijinja"
+  REV: ${{ inputs.rev || github.event.pull_request.head.sha }}
+  # A pull request only ever dry-runs; a dispatch dry-runs unless told not to.
+  DRY_RUN: ${{ github.event_name == 'pull_request' || inputs.dry_run }}
 
 jobs:
-  publish-crates:
-    name: Publish to crates.io
-    runs-on: ubuntu-latest
-    env:
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-    if: ${{ !github.event.pull_request && !contains(github.ref_name, '/') }}
+  publish:
+    name: cargo publish (${{ (github.event_name == 'pull_request' || inputs.dry_run) && 'dry run' || 'publish' }})
+    runs-on: linux-x64-large
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: swatinem/rust-cache@v2
-      - name: Publish
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: A dispatch publishes only a revision on main
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
-          ./scripts/publish-all.sh
+          set -euo pipefail
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::dispatch from main, not $GITHUB_REF"; exit 1
+          fi
+          if ! printf '%s' "$REV" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::rev must be a full 40-character SHA, got '$REV'"; exit 1
+          fi
+          if ! git merge-base --is-ancestor "$REV" origin/main; then
+            echo "::error::$REV is not an ancestor of main"; exit 1
+          fi
+          git checkout --quiet --detach "$REV"
+      - name: Setup private-repo authentication (git dependencies on sibling repos)
+        uses: CaptainEmpower/launchpad/.github/actions/setup-private-repo-auth@31fd57b38bdd64115a6429812925dcdbcf5873b4 # launchpad main, pinned: this job can mint a packages:write token
+        with:
+          app-id: ${{ vars.CI_APP_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+      - uses: CaptainEmpower/launchpad/.github/actions/setup-rust-toolchain@31fd57b38bdd64115a6429812925dcdbcf5873b4 # launchpad main, pinned: this job can mint a packages:write token
+      - name: Exchange this job's OIDC identity for a short-lived registry token
+        env:
+          ARTIFY_AUDIENCE: https://artify.monster
+          ARTIFY_REGISTRY: https://cargo.artify.monster
+          SCOPES: ${{ (github.event_name == 'pull_request' || inputs.dry_run) && '["packages:read"]' || '["packages:read","packages:write"]' }}
+        run: |
+          set -euo pipefail
+          jwt="$(curl -sS --fail-with-body \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$ARTIFY_AUDIENCE" \
+            | jq -er .value)"
+          if ! resp="$(curl -sS --fail-with-body -X POST "$ARTIFY_REGISTRY/-/oidc/token" \
+              -H "Authorization: Bearer $jwt" \
+              -H 'content-type: application/json' \
+              -d "{\"scopes\":$SCOPES,\"ttl_seconds\":1800}")"; then
+            echo "::error::OIDC exchange rejected by $ARTIFY_REGISTRY. This job needs the tenant captain binding for ${GITHUB_REPOSITORY} admitting ${GITHUB_REF}. Response: ${resp:-<none>}"
+            exit 1
+          fi
+          token="$(printf '%s' "$resp" | jq -er .token)"
+          echo "::add-mask::$token"
+          echo "CARGO_REGISTRIES_CAPTAIN_TOKEN=$token" >> "$GITHUB_ENV"
+      - name: Skip versions the registry already has
+        run: |
+          set -euo pipefail
+          meta="$(cargo metadata --format-version 1 --no-deps)"
+          pending=""
+          for crate in $CRATES; do
+            version="$(printf '%s' "$meta" | jq -er --arg c "$crate" '.packages[] | select(.name == $c) | .version')"
+            case ${#crate} in
+              1) path="1/$crate" ;;
+              2) path="2/$crate" ;;
+              3) path="3/${crate:0:1}/$crate" ;;
+              *) path="${crate:0:2}/${crate:2:2}/$crate" ;;
+            esac
+            if curl -sS --fail -H "Authorization: $CARGO_REGISTRIES_CAPTAIN_TOKEN" \
+                "https://cargo.artify.monster/t/captain/$path" 2>/dev/null \
+                | jq -e --arg v "$version" 'select(.vers == $v)' >/dev/null 2>&1; then
+              echo "$crate $version is already published; skipping"
+            else
+              echo "$crate $version to publish"
+              pending="$pending -p $crate"
+            fi
+          done
+          echo "PENDING=$pending" >> "$GITHUB_ENV"
+      - name: Publish (or verify, on a dry run)
+        if: ${{ env.PENDING != '' }}
+        env:
+          DRY: ${{ (github.event_name == 'pull_request' || inputs.dry_run) && '--dry-run' || '' }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          locked=""
+          if [ -f Cargo.lock ]; then locked=--locked; fi
+          cargo publish --registry captain $locked $DRY $PENDING
+      - name: Report
+        run: echo "crates=[$CRATES] pending=[${PENDING:-}] rev=$REV dry_run=$DRY_RUN"
