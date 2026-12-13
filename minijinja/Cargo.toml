@@ -1,6 +1,7 @@
 [package]
 name = "minijinja"
-version = "2.24.0"
+version = "2.24.0+semcode.1"
+publish = ["captain"]
 edition = "2021"
 license = "Apache-2.0"
 authors = ["Armin Ronacher <armin.ronacher@active-4.com>"]

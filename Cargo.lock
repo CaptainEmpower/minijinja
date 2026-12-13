@@ -1945,7 +1945,7 @@ dependencies = [
 
 [[package]]
 name = "minijinja"
-version = "2.24.0"
+version = "2.24.0+semcode.1"
 dependencies = [
  "aho-corasick",
  "indexmap",

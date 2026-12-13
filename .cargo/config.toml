@@ -12,3 +12,14 @@ linker = "i686-linux-gnu-gcc"
 
 [target.'cfg(all(target_env = "msvc", target_os = "windows"))']
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Tenant `captain` on Artify, where this repository's crates publish (see
+# .github/workflows/publish-crates.yml) and where its sibling crates are taken
+# from. Cargo identifies a crate by its index URL, so this must be the same
+# spelling every CaptainEmpower repository uses. A dependency naming
+# `registry = "captain"` beside a `path` or `git` source builds from that
+# source with no credential; only `cargo package`/`cargo publish` read the
+# index, with CARGO_REGISTRIES_CAPTAIN_TOKEN.
+[registries.captain]
+index = "sparse+https://cargo.artify.monster/t/captain/"
+credential-provider = ["cargo:token"]
