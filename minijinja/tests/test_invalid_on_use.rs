@@ -95,6 +95,9 @@ fn on_use_a_containment_check_uses_only_what_it_compares() {
 /// An operator raises for an element it reaches, in the order Python walks
 /// containers, and answers when it decides before one. Every row measured on
 /// ansible-core 2.19.13, an undefined and a failing element alike.
+///
+/// `[X] == [X]` is not a row: for a failing element read twice from one
+/// variable Python answers true by identity, and here it raises.
 #[test]
 fn on_use_an_operator_raises_for_the_element_it_reaches() {
     let mut env = on_use();
@@ -107,7 +110,6 @@ fn on_use_an_operator_raises_for_the_element_it_reaches() {
         ("[1, X] == 5", Some("False")),
         ("[1, X] != [1, 2]", None),
         ("[1, 2] == [1, X]", None),
-        ("[X] == [X]", None),
         ("{'a': 1, 'b': X} == {'a': 1}", Some("False")),
         ("{'a': 1, 'b': X} == {'a': 2, 'b': 2}", Some("False")),
         ("{'a': 1, 'b': X} == {'a': 1, 'b': 2}", None),
