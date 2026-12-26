@@ -2,7 +2,7 @@
 #![cfg(feature = "builtins")]
 
 use minijinja::value::{Value, ValueKind};
-use minijinja::{CallKind, Environment, Error, ErrorKind};
+use minijinja::{CallKind, Environment, Error, ErrorKind, UndefinedBehavior};
 
 fn poison() -> Value {
     Value::from(Error::new(ErrorKind::InvalidOperation, "poisoned"))
@@ -90,6 +90,85 @@ fn on_use_a_containment_check_uses_only_what_it_compares() {
     let env = on_use();
     assert_eq!(render(&env, "{{ 1 in [1, secret] }}").unwrap(), "True");
     assert_eq!(render(&env, "{{ 'a' in {'a': secret} }}").unwrap(), "True");
+}
+
+/// An operator raises for an element it reaches, in the order Python walks
+/// containers, and answers when it decides before one. Every row measured on
+/// ansible-core 2.19.13, an undefined and a failing element alike.
+#[test]
+fn on_use_an_operator_raises_for_the_element_it_reaches() {
+    let mut env = on_use();
+    env.set_undefined_behavior(UndefinedBehavior::Strict);
+    for (source, answer) in [
+        ("[1, X] == [1, 2]", None),
+        ("[2, X] == [1, 2]", Some("False")),
+        ("[X, 1] == [1, 2]", None),
+        ("[1, X] == [1]", Some("False")),
+        ("[1, X] == 5", Some("False")),
+        ("[1, X] != [1, 2]", None),
+        ("[1, 2] == [1, X]", None),
+        ("[X] == [X]", None),
+        ("{'a': 1, 'b': X} == {'a': 1}", Some("False")),
+        ("{'a': 1, 'b': X} == {'a': 2, 'b': 2}", Some("False")),
+        ("{'a': 1, 'b': X} == {'a': 1, 'b': 2}", None),
+        ("{'a': 1, 'b': X} == {'a': 1, 'c': 2}", Some("False")),
+        ("{'a': 1, 'b': 2} != {'a': 1, 'b': X}", None),
+        ("[1, X] < [1, 2]", None),
+        ("[1, X] < [2, 2]", Some("True")),
+        ("[1, X] <= [1]", Some("False")),
+        ("0 < 1 == 1", Some("True")),
+        ("[1, X] == [1, 2] == true", None),
+        ("[1, 2] < [1, X] < [3]", None),
+        ("1 in [1, X]", Some("True")),
+        ("5 in [1, X]", None),
+        ("5 not in [1, X]", None),
+        ("5 in [[1, X]]", Some("False")),
+        ("[1, 2] in [[1, X]]", None),
+        ("[2, 2] in [[1, X]]", Some("False")),
+        ("{'a': X} in [{'a': 1}]", None),
+        ("{'a': X} in [{'b': 1}]", Some("False")),
+        ("'a' in {'a': X}", Some("True")),
+        ("'x' ~ [1]", Some("x[1]")),
+        ("'x' ~ [X]", None),
+        ("[X] ~ 'x'", None),
+        ("'x' ~ {'a': {'b': [X]}}", None),
+        ("'x' ~ ([1, X] + [2])", None),
+        ("([1] + [X]) == [1, 2]", None),
+        ("5 in ([1, X] + [2])", None),
+    ] {
+        let undefined = env.render_str(
+            &format!("{{{{ {} }}}}", source.replace('X', "nope")),
+            minijinja::context! {},
+        );
+        let invalid = render(
+            &env,
+            &format!("{{{{ {} }}}}", source.replace('X', "secret")),
+        );
+        match answer {
+            Some(answer) => {
+                assert_eq!(undefined.unwrap(), answer, "{source}");
+                assert_eq!(invalid.unwrap(), answer, "{source}");
+            }
+            None => {
+                let kind = undefined.expect_err(source).kind();
+                assert_eq!(kind, ErrorKind::UndefinedError, "{source}");
+                assert!(failed(invalid), "{source}");
+            }
+        }
+    }
+}
+
+/// Without the switch the operators answer as they always did.
+#[test]
+fn by_default_an_operator_compares_an_undefined_element() {
+    let mut env = Environment::new();
+    env.set_undefined_behavior(UndefinedBehavior::Strict);
+    let ctx = minijinja::context! {};
+    assert_eq!(
+        env.render_str("{{ [nope] == [1] }}{{ 1 in [nope] }}", ctx)
+            .unwrap(),
+        "FalseFalse"
+    );
 }
 
 #[test]

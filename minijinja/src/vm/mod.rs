@@ -36,6 +36,7 @@ mod loop_object;
 mod macro_object;
 #[cfg(feature = "multi_template")]
 mod module_object;
+mod reached;
 mod state;
 
 // the cost of a single include against the stack limit.
@@ -290,7 +291,32 @@ impl<'env> Vm<'env> {
                     assert_usable!(a, b);
                     ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
                     ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
+                    if raise_on_use {
+                        ctx_ok!(reached::assert_orderable(&a, &b, undefined_behavior));
+                    }
                     stack.push(Value::from(a $op b));
+                }};
+            }
+
+            macro_rules! holds {
+                ($container:expr, $needle:expr) => {
+                    if raise_on_use {
+                        reached::contains(&$container, &$needle, undefined_behavior)
+                    } else {
+                        ops::contains(&$container, &$needle)
+                    }
+                };
+            }
+
+            macro_rules! equality {
+                () => {{
+                    ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
+                    ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
+                    if raise_on_use {
+                        ctx_ok!(reached::eq(&a, &b, undefined_behavior))
+                    } else {
+                        a == b
+                    }
                 }};
             }
 
@@ -497,8 +523,18 @@ impl<'env> Vm<'env> {
                 Instruction::IntDiv => func_binop!(int_div),
                 Instruction::Rem => func_binop!(rem),
                 Instruction::Pow => func_binop!(pow),
-                Instruction::Eq => op_binop!(==),
-                Instruction::Ne => op_binop!(!=),
+                Instruction::Eq => {
+                    b = stack.pop();
+                    a = stack.pop();
+                    assert_usable!(a, b);
+                    stack.push(Value::from(equality!()));
+                }
+                Instruction::Ne => {
+                    b = stack.pop();
+                    a = stack.pop();
+                    assert_usable!(a, b);
+                    stack.push(Value::from(!equality!()));
+                }
                 Instruction::Gt => op_binop!(>),
                 Instruction::Gte => op_binop!(>=),
                 Instruction::Lt => op_binop!(<),
@@ -514,6 +550,10 @@ impl<'env> Vm<'env> {
                     assert_usable!(a, b);
                     ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
                     ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
+                    if raise_on_use {
+                        ctx_ok!(reached::assert_printable(&b, undefined_behavior));
+                        ctx_ok!(reached::assert_printable(&a, undefined_behavior));
+                    }
                     stack.push(ops::string_concat(b, &a));
                 }
                 Instruction::In => {
@@ -524,47 +564,51 @@ impl<'env> Vm<'env> {
                     // we are in strict mode.
                     ctx_ok!(state.undefined_behavior().assert_iterable(&a));
                     ctx_ok!(state.undefined_behavior().assert_value_not_undefined(&b));
-                    stack.push(ctx_ok!(contains(&a, &b, raise_on_use)));
+                    stack.push(ctx_ok!(holds!(a, b)));
                 }
                 Instruction::CompareAndPreserve(op) => {
                     b = stack.pop();
                     a = stack.pop();
                     assert_usable!(a, b);
                     let result = match op {
-                        CompareOp::Eq => {
-                            ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
-                            ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
-                            a == b
-                        }
-                        CompareOp::Ne => {
-                            ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
-                            ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
-                            a != b
-                        }
+                        CompareOp::Eq => equality!(),
+                        CompareOp::Ne => !equality!(),
                         CompareOp::Lt => {
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
+                            if raise_on_use {
+                                ctx_ok!(reached::assert_orderable(&a, &b, undefined_behavior));
+                            }
                             a < b
                         }
                         CompareOp::Lte => {
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
+                            if raise_on_use {
+                                ctx_ok!(reached::assert_orderable(&a, &b, undefined_behavior));
+                            }
                             a <= b
                         }
                         CompareOp::Gt => {
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
+                            if raise_on_use {
+                                ctx_ok!(reached::assert_orderable(&a, &b, undefined_behavior));
+                            }
                             a > b
                         }
                         CompareOp::Gte => {
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
+                            if raise_on_use {
+                                ctx_ok!(reached::assert_orderable(&a, &b, undefined_behavior));
+                            }
                             a >= b
                         }
                         CompareOp::In | CompareOp::NotIn => {
                             ctx_ok!(undefined_behavior.assert_iterable(&b));
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
-                            let contains = ctx_ok!(contains(&b, &a, raise_on_use)).is_true();
+                            let contains = ctx_ok!(holds!(b, a)).is_true();
                             if matches!(op, CompareOp::NotIn) {
                                 !contains
                             } else {
@@ -1225,32 +1269,6 @@ impl<'env> Vm<'env> {
             caller_reference: (flags & MACRO_CALLER) != 0,
         }));
     }
-}
-
-/// Whether `container` holds `needle`, as the `in` operator asks it.
-///
-/// Comparing with a value uses it, so with `raise_on_use` an invalid item of a
-/// sequence raises -- but only one the check reaches: the items are compared
-/// in order, in one pass, and a match before it ends the check. A mapping is
-/// checked by its keys, and a string by its text, so neither reads an invalid
-/// value. One pass matters: an iterable may yield its items only once.
-fn contains(container: &Value, needle: &Value, raise_on_use: bool) -> Result<Value, Error> {
-    if raise_on_use {
-        if let ValueRepr::Object(ref obj) = container.0 {
-            if matches!(obj.repr(), ObjectRepr::Seq | ObjectRepr::Iterable) {
-                for item in obj.try_iter().into_iter().flatten() {
-                    if let ValueRepr::Invalid(_) = item.0 {
-                        return Err(item.validate().unwrap_err());
-                    }
-                    if &item == needle {
-                        return Ok(Value::from(true));
-                    }
-                }
-                return Ok(Value::from(false));
-            }
-        }
-    }
-    ops::contains(container, needle)
 }
 
 #[inline(never)]
