@@ -49,6 +49,11 @@ pub(crate) fn checked<T>(
     }
 }
 
+/// Notices nothing until the guard is dropped.
+pub(crate) fn suspended() -> impl Drop {
+    Restore(WATCH.with(|slot| slot.borrow_mut().take()))
+}
+
 /// `value` is being written as an element of a container.
 pub(crate) fn note(value: &Value) {
     if !value.is_undefined() && value.kind() != crate::value::ValueKind::Invalid {

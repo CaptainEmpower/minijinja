@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::error::{Error, ErrorKind};
 use crate::output::Output;
 use crate::utils::AutoEscape;
-use crate::value::{Enumerator, Kwargs, Object, Value};
+use crate::value::{Enumerator, Kwargs, Object, UndefinedType, Value, ValueRepr};
 use crate::vm::state::State;
 use crate::vm::Vm;
 
@@ -65,9 +65,9 @@ impl Object for Macro {
 
         // An undefined argument was given, a parameter's own missing value
         // handed on by another macro included.
-        let given = |arg: &Value| match arg.is_undefined() {
-            true => Value::UNDEFINED,
-            false => arg.clone(),
+        let given = |arg: &Value| match arg.0 {
+            ValueRepr::Undefined(UndefinedType::Missing) => Value::UNDEFINED,
+            _ => arg.clone(),
         };
         let mut kwargs_used = BTreeSet::new();
         let mut arg_values = Vec::with_capacity(self.arg_spec.len());

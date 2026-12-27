@@ -240,6 +240,46 @@ fn on_use_a_concatenation_raises_only_for_what_it_prints() {
     );
 }
 
+/// An undefined container answers any key with itself where undefined chains,
+/// so the key is not used. Measured on ansible-core 2.19.13.
+#[test]
+fn on_use_an_undefined_container_leaves_its_key_unread() {
+    let mut env = on_use();
+    env.set_undefined_behavior(UndefinedBehavior::StrictChainable);
+    let chained = "{{ nope[nope2] | default('D') }}";
+    assert_eq!(render(&env, chained).unwrap(), "D");
+    assert!(render(&env, "{{ {'a': 1}[nope] | default('D') }}").is_err());
+}
+
+/// An element that renders a template as it is read: what that render prints
+/// is not part of the text `~` writes.
+#[test]
+fn on_use_a_nested_render_is_not_part_of_what_is_written() {
+    #[derive(Debug)]
+    struct Lazy(&'static str);
+    impl minijinja::value::Object for Lazy {
+        fn repr(self: &std::sync::Arc<Self>) -> minijinja::value::ObjectRepr {
+            minijinja::value::ObjectRepr::Seq
+        }
+        fn get_value(self: &std::sync::Arc<Self>, key: &Value) -> Option<Value> {
+            let rendered = on_use().render_str(self.0, ()).ok().map(Value::from);
+            rendered.filter(|_| key.as_usize() == Some(0))
+        }
+        fn enumerate(self: &std::sync::Arc<Self>) -> minijinja::value::Enumerator {
+            minijinja::value::Enumerator::Seq(1)
+        }
+    }
+    let mut env = on_use();
+    env.set_undefined_behavior(UndefinedBehavior::Strict);
+    env.add_global(
+        "lazy",
+        Value::from_object(Lazy("{{ [nope] | string | length }}")),
+    );
+    let answer = render(&env, "{{ 'x' ~ lazy }}").unwrap();
+    assert_eq!(answer, "x['11']");
+    assert!(render(&env, "{{ 'x' ~ [lazy, nope] }}").is_err());
+}
+
 /// A parameter's default stands for an argument that was not given; an
 /// undefined one was. Measured on ansible-core 2.19.13.
 #[test]
@@ -259,6 +299,8 @@ fn on_use_a_macro_default_does_not_replace_an_undefined_argument() {
         ("srv('w', 1)", Some("w:1")),
         ("srv('w', nope)", None),
         ("srv('w', port=nope)", None),
+        ("srv('w', 1 if false)", Some("w:")),
+        ("srv('w', port=(1 if false))", Some("w:")),
         ("soft()", Some("2")),
         ("soft(nope)", Some("D")),
         ("soft(b=nope)", Some("D")),
@@ -270,7 +312,12 @@ fn on_use_a_macro_default_does_not_replace_an_undefined_argument() {
             None => assert!(rendered.is_err(), "{call}"),
         }
     }
-    // Without the switch the default applies to both, as it always did.
+    // Without the switch the default applies to both, as it always did, and a
+    // missing `else` is as silent.
+    let mut strict = Environment::new();
+    strict.set_undefined_behavior(UndefinedBehavior::Strict);
+    let silent = "{% macro m(a) %}[{{ a }}]{% endmacro %}{{ m('x' if false) }}";
+    assert_eq!(render(&strict, silent).unwrap(), "[]");
     let env = Environment::new();
     let source = format!("{macros}{{{{ srv('w', nope) }}}}");
     assert_eq!(render(&env, &source).unwrap(), "w:80");

@@ -105,6 +105,9 @@ impl<'env> Vm<'env> {
         out: &mut Output,
         auto_escape: AutoEscape,
     ) -> Result<(Option<Value>, State<'template, 'env>), Error> {
+        // An element that renders as it is read is a render of its own, whose
+        // containers are not part of the text being checked.
+        let _unwatched = crate::value::printed::suspended();
         let mut state = State::new(
             Context::new_with_frame(self.env, ok!(Frame::new_checked(root))),
             auto_escape,
@@ -454,7 +457,8 @@ impl<'env> Vm<'env> {
                     // The key is compared with the container's keys, so it is
                     // used as surely as the container is.
                     assert_usable!(a, b);
-                    if raise_on_use {
+                    // An undefined container answers any key with itself.
+                    if raise_on_use && !b.is_undefined() {
                         ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
                     }
                     stack.push(match b.get_item_opt(&a) {
