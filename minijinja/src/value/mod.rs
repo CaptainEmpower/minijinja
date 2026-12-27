@@ -403,6 +403,7 @@ pub(crate) enum UndefinedType {
     Default,
     Silent,
     /// A macro parameter no argument was given for, whose default applies.
+    #[cfg_attr(not(feature = "macros"), allow(dead_code))]
     Missing,
 }
 
