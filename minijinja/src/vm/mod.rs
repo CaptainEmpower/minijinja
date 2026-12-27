@@ -284,6 +284,16 @@ impl<'env> Vm<'env> {
                 }};
             }
 
+            macro_rules! ordering {
+                () => {
+                    if raise_on_use {
+                        ctx_ok!(reached::cmp(&a, &b, undefined_behavior))
+                    } else {
+                        a.cmp(&b)
+                    }
+                };
+            }
+
             macro_rules! op_binop {
                 ($op:tt) => {{
                     b = stack.pop();
@@ -291,10 +301,7 @@ impl<'env> Vm<'env> {
                     assert_usable!(a, b);
                     ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
                     ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
-                    if raise_on_use {
-                        ctx_ok!(reached::assert_orderable(&a, &b, undefined_behavior));
-                    }
-                    stack.push(Value::from(a $op b));
+                    stack.push(Value::from(ordering!() $op std::cmp::Ordering::Equal));
                 }};
             }
 
@@ -472,6 +479,10 @@ impl<'env> Vm<'env> {
                     for _ in 0..*pair_count {
                         let key = stack.pop();
                         let value = stack.pop();
+                        // Hashing a key uses it.
+                        if raise_on_use {
+                            ctx_ok!(key.assert_usable(undefined_behavior));
+                        }
                         map.insert(key, value);
                     }
                     stack.push(Value::from_object(map))
@@ -550,11 +561,11 @@ impl<'env> Vm<'env> {
                     assert_usable!(a, b);
                     ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
                     ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
-                    if raise_on_use {
-                        ctx_ok!(reached::assert_printable(&b, undefined_behavior));
-                        ctx_ok!(reached::assert_printable(&a, undefined_behavior));
-                    }
-                    stack.push(ops::string_concat(b, &a));
+                    stack.push(if raise_on_use {
+                        ctx_ok!(reached::concat(b, &a, undefined_behavior))
+                    } else {
+                        ops::string_concat(b, &a)
+                    });
                 }
                 Instruction::In => {
                     a = stack.pop();
@@ -576,34 +587,22 @@ impl<'env> Vm<'env> {
                         CompareOp::Lt => {
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
-                            if raise_on_use {
-                                ctx_ok!(reached::assert_orderable(&a, &b, undefined_behavior));
-                            }
-                            a < b
+                            ordering!() < std::cmp::Ordering::Equal
                         }
                         CompareOp::Lte => {
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
-                            if raise_on_use {
-                                ctx_ok!(reached::assert_orderable(&a, &b, undefined_behavior));
-                            }
-                            a <= b
+                            ordering!() <= std::cmp::Ordering::Equal
                         }
                         CompareOp::Gt => {
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
-                            if raise_on_use {
-                                ctx_ok!(reached::assert_orderable(&a, &b, undefined_behavior));
-                            }
-                            a > b
+                            ordering!() > std::cmp::Ordering::Equal
                         }
                         CompareOp::Gte => {
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
                             ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
-                            if raise_on_use {
-                                ctx_ok!(reached::assert_orderable(&a, &b, undefined_behavior));
-                            }
-                            a >= b
+                            ordering!() >= std::cmp::Ordering::Equal
                         }
                         CompareOp::In | CompareOp::NotIn => {
                             ctx_ok!(undefined_behavior.assert_iterable(&b));

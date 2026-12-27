@@ -137,6 +137,20 @@ fn on_use_an_operator_raises_for_the_element_it_reaches() {
         ("'x' ~ ([1, X] + [2])", None),
         ("([1] + [X]) == [1, 2]", None),
         ("5 in ([1, X] + [2])", None),
+        ("[3] > [2, X] > [2, 0]", None),
+        ("[3] >= [1, X] >= [0]", Some("True")),
+        ("[1, X] >= [1, 2] >= [0]", None),
+        ("[1] <= [1, X] <= [1, 5]", None),
+        ("[3] == [3] != [X]", None),
+        ("[1] != [2] in [[X]]", None),
+        ("[1] not in [[X]] != 1", None),
+        ("[[1, X]] < [[1, 2]]", None),
+        ("[[1, X]] < [[2, 2]]", Some("True")),
+        ("[1, X] > [1, 2]", None),
+        ("[1, X] >= [1, 2]", None),
+        ("[1, X] <= [1, 2]", None),
+        ("{X: 1}", None),
+        ("{'a': X} < {'a': 1}", None),
     ] {
         let undefined = env.render_str(
             &format!("{{{{ {} }}}}", source.replace('X', "nope")),
@@ -160,6 +174,70 @@ fn on_use_an_operator_raises_for_the_element_it_reaches() {
     }
 }
 
+/// A one-shot iterator yields its items once, so the check and the comparison
+/// share the one pass: the answers are those without the switch.
+#[test]
+fn on_use_a_comparison_reads_a_one_shot_iterator_once() {
+    let mut plain = Environment::new();
+    let mut checked = on_use();
+    for env in [&mut plain, &mut checked] {
+        env.set_undefined_behavior(UndefinedBehavior::Strict);
+        env.add_function("once", || {
+            Value::make_one_shot_iterator([1, 2, 3].into_iter())
+        });
+    }
+    for (source, answer) in [
+        ("[once()] < [range(1, 3)]", "False"),
+        ("[once()] > [range(1, 3)]", "True"),
+        ("[once()] >= [range(1, 4)]", "True"),
+        ("[once()] == [range(1, 4)]", "True"),
+        ("once() == [1, 2, 3]", "True"),
+        ("once() == [1, 2]", "False"),
+        ("once()[::-1] == [3, 2, 1]", "True"),
+        ("[once()[::-1]] == [[3, 2, 1]]", "True"),
+        // A slice and a list are of two kinds here, ordered as such.
+        ("once()[::-1] < [3, 2, 2]", "False"),
+        ("[3, 2, 1] in [once()[::-1]]", "True"),
+        ("{'a': once()} < {'a': range(1, 5)}", "True"),
+        ("[1] < [1, 2]", "True"),
+        ("[1, 2] <= [1]", "False"),
+        ("[1] < [1] + [2]", "True"),
+    ] {
+        let source = format!("{{{{ {source} }}}}");
+        let ctx = minijinja::context! {};
+        assert_eq!(plain.render_str(&source, &ctx).unwrap(), answer, "{source}");
+        assert_eq!(
+            checked.render_str(&source, &ctx).unwrap(),
+            answer,
+            "{source}"
+        );
+    }
+}
+
+/// An object with a text of its own shows no element, so `~` raises for none:
+/// `loop` holds an undefined `previtem`, a module whatever it sets.
+#[test]
+fn on_use_a_concatenation_raises_only_for_what_it_prints() {
+    let mut env = on_use();
+    env.set_undefined_behavior(UndefinedBehavior::Strict);
+    env.add_template("m", "{% set b = secret %}hello").unwrap();
+    assert_eq!(
+        render(&env, "{% for i in [1, 2] %}{{ 'x' ~ loop }} {% endfor %}").unwrap(),
+        "x<loop 0/2> x<loop 1/2> "
+    );
+    #[cfg(feature = "multi_template")]
+    assert_eq!(
+        render(&env, "{% import 'm' as m %}{{ 'x' ~ m }}").unwrap(),
+        "xhello"
+    );
+    // The check ends with the concatenation.
+    assert!(render(&env, "{{ 'x' ~ [nope] }}").is_err());
+    assert_eq!(
+        Value::from(vec![Value::UNDEFINED]).to_string(),
+        "[undefined]"
+    );
+}
+
 /// Without the switch the operators answer as they always did.
 #[test]
 fn by_default_an_operator_compares_an_undefined_element() {
@@ -167,10 +245,38 @@ fn by_default_an_operator_compares_an_undefined_element() {
     env.set_undefined_behavior(UndefinedBehavior::Strict);
     let ctx = minijinja::context! {};
     assert_eq!(
-        env.render_str("{{ [nope] == [1] }}{{ 1 in [nope] }}", ctx)
+        env.render_str("{{ [nope] == [1] }} {{ 1 in [nope] }}", &ctx)
             .unwrap(),
-        "FalseFalse"
+        "False False"
     );
+    let source =
+        "{{ [nope] < [1] }} {{ 0 < 1 != [nope] }} {{ 'x' ~ [nope] }} {{ {nope: 1} | length }}";
+    assert_eq!(
+        env.render_str(source, &ctx).unwrap(),
+        "True True x[undefined] 1"
+    );
+}
+
+/// An undefined element fails only where the undefined behavior is strict; an
+/// invalid one always does.
+#[test]
+fn on_use_a_lenient_environment_compares_an_undefined_element() {
+    let env = on_use();
+    for (source, answer) in [
+        ("[X] == [1]", "False"),
+        ("5 in [X]", "False"),
+        ("[X] < [1]", "True"),
+        ("'x' ~ [X]", "x[undefined]"),
+        ("{X: 1} | length", "1"),
+    ] {
+        let source = format!("{{{{ {source} }}}}");
+        let undefined = render(&env, &source.replace('X', "nope"));
+        assert_eq!(undefined.unwrap(), answer, "{source}");
+        assert!(
+            failed(render(&env, &source.replace('X', "secret"))),
+            "{source}"
+        );
+    }
 }
 
 #[test]

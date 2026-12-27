@@ -943,6 +943,7 @@ impl Hash for DynObject {
 /// [`Object::render`] for a nested container. An undefined item keeps its
 /// debug spelling.
 fn write_python_repr(f: &mut fmt::Formatter<'_>, value: &Value) -> fmt::Result {
+    crate::value::printed::note(value);
     match value.kind() {
         crate::value::ValueKind::String => match value.as_str() {
             Some(text) => write_python_quoted(f, text),

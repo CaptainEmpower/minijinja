@@ -657,7 +657,8 @@ impl<'source> Environment<'source> {
     /// one decides the answer, and `~` prints them all. One that reaches an
     /// invalid element raises its error, and one that reaches an undefined
     /// element fails where [`UndefinedBehavior`] is strict about it, instead
-    /// of answering as if the element were an ordinary value.
+    /// of answering as if the element were an ordinary value. Building a mapping
+    /// uses its keys.
     ///
     /// What a filter, test or function does with one is left to it -- and to a
     /// [call guard](Self::set_call_guard), which can decide before the call.
