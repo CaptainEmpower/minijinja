@@ -4,7 +4,7 @@ All notable changes to MiniJinja are documented here.
 
 ## Unreleased
 
-* With `Environment::set_invalid_raises_on_use`, `==`, `!=`, the orderings, `in` and `~` on a list or mapping raise for an invalid element they reach, and for an undefined one where the undefined behavior is strict, instead of comparing or printing it. A mapping built with such a key raises too.
+* With `Environment::set_invalid_raises_on_use`, `==`, `!=`, the orderings, `in` and `~` on a list or mapping raise for an invalid element they reach, and for an undefined one where the undefined behavior is strict, instead of comparing or printing it. A mapping built with such a key raises too, as does a subscript with an undefined one, and a macro parameter given an undefined argument is undefined instead of its default.
 * A loop over a string knows its length, as Jinja2's does: `loop.length`, `loop.revindex` and `loop.revindex0` are defined there, and `loop.last` is true on the last character. A string's iterator now reports an exact size hint.
 * Floats now render as Python's `str()` does, for Jinja2 compatibility: `nan` instead of `NaN`, and exponent notation outside `1e-4..1e16` (`1e+16`, `1e-05`) instead of every digit.
 

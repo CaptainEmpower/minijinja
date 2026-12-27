@@ -402,6 +402,8 @@ pub(crate) enum StringType {
 pub(crate) enum UndefinedType {
     Default,
     Silent,
+    /// A macro parameter no argument was given for, whose default applies.
+    Missing,
 }
 
 /// Wraps an internal copyable value but marks it as packed.
@@ -1250,6 +1252,10 @@ impl Value {
             },
         }
     }
+
+    /// The value of a macro parameter no argument was given for.
+    #[cfg(feature = "macros")]
+    pub(crate) const MISSING: Value = Value(ValueRepr::Undefined(UndefinedType::Missing));
 
     /// Raise the error of an invalid value, and for an undefined one where
     /// `undefined` is strict: the value is about to be used.

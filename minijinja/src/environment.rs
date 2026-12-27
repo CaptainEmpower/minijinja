@@ -658,7 +658,10 @@ impl<'source> Environment<'source> {
     /// invalid element raises its error, and one that reaches an undefined
     /// element fails where [`UndefinedBehavior`] is strict about it, instead
     /// of answering as if the element were an ordinary value. Building a mapping
-    /// uses its keys.
+    /// uses its keys, and a subscript its key.
+    ///
+    /// A macro parameter's default applies where no argument was given, as in
+    /// Jinja2, and not to an undefined argument.
     ///
     /// What a filter, test or function does with one is left to it -- and to a
     /// [call guard](Self::set_call_guard), which can decide before the call.
@@ -1037,7 +1040,7 @@ impl<'source> Environment<'source> {
                 UndefinedBehavior::Strict
                 | UndefinedBehavior::SemiStrict
                 | UndefinedBehavior::StrictChainable,
-                &ValueRepr::Undefined(UndefinedType::Default),
+                &ValueRepr::Undefined(UndefinedType::Default | UndefinedType::Missing),
             ) => Err(Error::from(ErrorKind::UndefinedError)),
             _ => {
                 if self.formatter_is_default {

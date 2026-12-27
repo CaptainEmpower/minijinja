@@ -400,7 +400,12 @@ impl<'env> Vm<'env> {
                     out.begin_value(&value);
                     if self.env.is_default_formatter() {
                         if strict_undefined
-                            && matches!(value.0, ValueRepr::Undefined(UndefinedType::Default))
+                            && matches!(
+                                value.0,
+                                ValueRepr::Undefined(
+                                    UndefinedType::Default | UndefinedType::Missing
+                                )
+                            )
                         {
                             bail!(Error::from(ErrorKind::UndefinedError));
                         }
@@ -449,6 +454,9 @@ impl<'env> Vm<'env> {
                     // The key is compared with the container's keys, so it is
                     // used as surely as the container is.
                     assert_usable!(a, b);
+                    if raise_on_use {
+                        ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
+                    }
                     stack.push(match b.get_item_opt(&a) {
                         Some(value) => assert_valid!(value),
                         None => ctx_ok!(undefined_behavior.handle_undefined(b.is_undefined())),
@@ -642,7 +650,14 @@ impl<'env> Vm<'env> {
                 #[cfg(feature = "macros")]
                 Instruction::IsUndefined => {
                     a = stack.pop();
-                    stack.push(Value::from(a.is_undefined()));
+                    // The one use is a macro parameter's default. Jinja2 applies
+                    // it to a parameter no argument was given for, not to an
+                    // undefined argument.
+                    stack.push(Value::from(if raise_on_use {
+                        matches!(a.0, ValueRepr::Undefined(UndefinedType::Missing))
+                    } else {
+                        a.is_undefined()
+                    }));
                 }
                 Instruction::PushLoop(flags) => {
                     a = stack.pop();

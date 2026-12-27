@@ -150,6 +150,8 @@ fn on_use_an_operator_raises_for_the_element_it_reaches() {
         ("[1, X] >= [1, 2]", None),
         ("[1, X] <= [1, 2]", None),
         ("{X: 1}", None),
+        ("{'a': 1}[X]", None),
+        ("{'a': 1}[X] is undefined", None),
         ("{'a': X} < {'a': 1}", None),
     ] {
         let undefined = env.render_str(
@@ -236,6 +238,42 @@ fn on_use_a_concatenation_raises_only_for_what_it_prints() {
         Value::from(vec![Value::UNDEFINED]).to_string(),
         "[undefined]"
     );
+}
+
+/// A parameter's default stands for an argument that was not given; an
+/// undefined one was. Measured on ansible-core 2.19.13.
+#[test]
+#[cfg(feature = "macros")]
+fn on_use_a_macro_default_does_not_replace_an_undefined_argument() {
+    let macros = "{% macro srv(n, port=80) %}{{ n }}:{{ port }}{% endmacro %}\
+         {% macro soft(b=2) %}{{ b | default('D') }}{% endmacro %}\
+         {% macro on(b) %}{{ soft(b) }}{% endmacro %}\
+         {% macro truth(b) %}{% if b %}y{% endif %}{% endmacro %}";
+    let mut env = on_use();
+    env.set_undefined_behavior(UndefinedBehavior::Strict);
+    for (call, answer) in [
+        ("srv()", None),
+        ("srv() ~ ''", None),
+        ("truth()", None),
+        ("srv('w')", Some("w:80")),
+        ("srv('w', 1)", Some("w:1")),
+        ("srv('w', nope)", None),
+        ("srv('w', port=nope)", None),
+        ("soft()", Some("2")),
+        ("soft(nope)", Some("D")),
+        ("soft(b=nope)", Some("D")),
+        ("on()", Some("D")),
+    ] {
+        let rendered = render(&env, &format!("{macros}{{{{ {call} }}}}"));
+        match answer {
+            Some(answer) => assert_eq!(rendered.unwrap(), answer, "{call}"),
+            None => assert!(rendered.is_err(), "{call}"),
+        }
+    }
+    // Without the switch the default applies to both, as it always did.
+    let env = Environment::new();
+    let source = format!("{macros}{{{{ srv('w', nope) }}}}");
+    assert_eq!(render(&env, &source).unwrap(), "w:80");
 }
 
 /// Without the switch the operators answer as they always did.
