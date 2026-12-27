@@ -231,6 +231,7 @@ pub(crate) mod merge_object;
 pub(crate) mod namespace_object;
 mod object;
 pub(crate) mod ops;
+pub(crate) mod printed;
 mod serialize;
 
 #[cfg(feature = "deserialization")]
@@ -401,6 +402,9 @@ pub(crate) enum StringType {
 pub(crate) enum UndefinedType {
     Default,
     Silent,
+    /// A macro parameter no argument was given for, whose default applies.
+    #[cfg_attr(not(feature = "macros"), allow(dead_code))]
+    Missing,
 }
 
 /// Wraps an internal copyable value but marks it as packed.
@@ -1248,6 +1252,22 @@ impl Value {
                 ObjectRepr::Plain => ValueKind::Plain,
             },
         }
+    }
+
+    /// The value of a macro parameter no argument was given for.
+    #[cfg(feature = "macros")]
+    pub(crate) const MISSING: Value = Value(ValueRepr::Undefined(UndefinedType::Missing));
+
+    /// Raise the error of an invalid value, and for an undefined one where
+    /// `undefined` is strict: the value is about to be used.
+    pub(crate) fn assert_usable(
+        &self,
+        undefined: crate::utils::UndefinedBehavior,
+    ) -> Result<(), Error> {
+        if let ValueRepr::Invalid(_) = self.0 {
+            self.clone().validate()?;
+        }
+        undefined.assert_value_not_undefined(self)
     }
 
     /// Returns `true` if the value is a number.

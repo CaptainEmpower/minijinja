@@ -652,6 +652,17 @@ impl<'source> Environment<'source> {
     /// operator, a truth test, an iteration over it, an attribute read from
     /// it, a method called on it, or the value being printed.
     ///
+    /// An operator uses the elements of a list or mapping it reaches, too:
+    /// `==`, `!=`, `<` and the like, and `in` compare elements in order until
+    /// one decides the answer, and `~` prints them all. One that reaches an
+    /// invalid element raises its error, and one that reaches an undefined
+    /// element fails where [`UndefinedBehavior`] is strict about it, instead
+    /// of answering as if the element were an ordinary value. Building a mapping
+    /// uses its keys, and a subscript its key.
+    ///
+    /// A macro parameter's default applies where no argument was given, as in
+    /// Jinja2, and not to an undefined argument.
+    ///
     /// What a filter, test or function does with one is left to it -- and to a
     /// [call guard](Self::set_call_guard), which can decide before the call.
     pub fn set_invalid_raises_on_use(&mut self, yes: bool) {
@@ -1029,7 +1040,7 @@ impl<'source> Environment<'source> {
                 UndefinedBehavior::Strict
                 | UndefinedBehavior::SemiStrict
                 | UndefinedBehavior::StrictChainable,
-                &ValueRepr::Undefined(UndefinedType::Default),
+                &ValueRepr::Undefined(UndefinedType::Default | UndefinedType::Missing),
             ) => Err(Error::from(ErrorKind::UndefinedError)),
             _ => {
                 if self.formatter_is_default {

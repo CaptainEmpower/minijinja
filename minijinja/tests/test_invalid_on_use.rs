@@ -2,7 +2,7 @@
 #![cfg(feature = "builtins")]
 
 use minijinja::value::{Value, ValueKind};
-use minijinja::{CallKind, Environment, Error, ErrorKind};
+use minijinja::{CallKind, Environment, Error, ErrorKind, UndefinedBehavior};
 
 fn poison() -> Value {
     Value::from(Error::new(ErrorKind::InvalidOperation, "poisoned"))
@@ -90,6 +90,278 @@ fn on_use_a_containment_check_uses_only_what_it_compares() {
     let env = on_use();
     assert_eq!(render(&env, "{{ 1 in [1, secret] }}").unwrap(), "True");
     assert_eq!(render(&env, "{{ 'a' in {'a': secret} }}").unwrap(), "True");
+}
+
+/// An operator raises for an element it reaches, in the order Python walks
+/// containers, and answers when it decides before one. Every row measured on
+/// ansible-core 2.19.13, an undefined and a failing element alike.
+///
+/// `[X] == [X]` is not a row: for a failing element read twice from one
+/// variable Python answers true by identity, and here it raises.
+#[test]
+fn on_use_an_operator_raises_for_the_element_it_reaches() {
+    let mut env = on_use();
+    env.set_undefined_behavior(UndefinedBehavior::Strict);
+    for (source, answer) in [
+        ("[1, X] == [1, 2]", None),
+        ("[2, X] == [1, 2]", Some("False")),
+        ("[X, 1] == [1, 2]", None),
+        ("[1, X] == [1]", Some("False")),
+        ("[1, X] == 5", Some("False")),
+        ("[1, X] != [1, 2]", None),
+        ("[1, 2] == [1, X]", None),
+        ("{'a': 1, 'b': X} == {'a': 1}", Some("False")),
+        ("{'a': 1, 'b': X} == {'a': 2, 'b': 2}", Some("False")),
+        ("{'a': 1, 'b': X} == {'a': 1, 'b': 2}", None),
+        ("{'a': 1, 'b': X} == {'a': 1, 'c': 2}", Some("False")),
+        ("{'a': 1, 'b': 2} != {'a': 1, 'b': X}", None),
+        ("[1, X] < [1, 2]", None),
+        ("[1, X] < [2, 2]", Some("True")),
+        ("[1, X] <= [1]", Some("False")),
+        ("0 < 1 == 1", Some("True")),
+        ("[1, X] == [1, 2] == true", None),
+        ("[1, 2] < [1, X] < [3]", None),
+        ("1 in [1, X]", Some("True")),
+        ("5 in [1, X]", None),
+        ("5 not in [1, X]", None),
+        ("5 in [[1, X]]", Some("False")),
+        ("[1, 2] in [[1, X]]", None),
+        ("[2, 2] in [[1, X]]", Some("False")),
+        ("{'a': X} in [{'a': 1}]", None),
+        ("{'a': X} in [{'b': 1}]", Some("False")),
+        ("'a' in {'a': X}", Some("True")),
+        ("'x' ~ [1]", Some("x[1]")),
+        ("'x' ~ [X]", None),
+        ("[X] ~ 'x'", None),
+        ("'x' ~ {'a': {'b': [X]}}", None),
+        ("'x' ~ ([1, X] + [2])", None),
+        ("([1] + [X]) == [1, 2]", None),
+        ("5 in ([1, X] + [2])", None),
+        ("[3] > [2, X] > [2, 0]", None),
+        ("[3] >= [1, X] >= [0]", Some("True")),
+        ("[1, X] >= [1, 2] >= [0]", None),
+        ("[1] <= [1, X] <= [1, 5]", None),
+        ("[3] == [3] != [X]", None),
+        ("[1] != [2] in [[X]]", None),
+        ("[1] not in [[X]] != 1", None),
+        ("[[1, X]] < [[1, 2]]", None),
+        ("[[1, X]] < [[2, 2]]", Some("True")),
+        ("[1, X] > [1, 2]", None),
+        ("[1, X] >= [1, 2]", None),
+        ("[1, X] <= [1, 2]", None),
+        ("{X: 1}", None),
+        ("{'a': 1}[X]", None),
+        ("{'a': 1}[X] is undefined", None),
+        ("{'a': X} < {'a': 1}", None),
+    ] {
+        let undefined = env.render_str(
+            &format!("{{{{ {} }}}}", source.replace('X', "nope")),
+            minijinja::context! {},
+        );
+        let invalid = render(
+            &env,
+            &format!("{{{{ {} }}}}", source.replace('X', "secret")),
+        );
+        match answer {
+            Some(answer) => {
+                assert_eq!(undefined.unwrap(), answer, "{source}");
+                assert_eq!(invalid.unwrap(), answer, "{source}");
+            }
+            None => {
+                let kind = undefined.expect_err(source).kind();
+                assert_eq!(kind, ErrorKind::UndefinedError, "{source}");
+                assert!(failed(invalid), "{source}");
+            }
+        }
+    }
+}
+
+/// A one-shot iterator yields its items once, so the check and the comparison
+/// share the one pass: the answers are those without the switch.
+#[test]
+fn on_use_a_comparison_reads_a_one_shot_iterator_once() {
+    let mut plain = Environment::new();
+    let mut checked = on_use();
+    for env in [&mut plain, &mut checked] {
+        env.set_undefined_behavior(UndefinedBehavior::Strict);
+        env.add_function("once", || {
+            Value::make_one_shot_iterator([1, 2, 3].into_iter())
+        });
+    }
+    for (source, answer) in [
+        ("[once()] < [range(1, 3)]", "False"),
+        ("[once()] > [range(1, 3)]", "True"),
+        ("[once()] >= [range(1, 4)]", "True"),
+        ("[once()] == [range(1, 4)]", "True"),
+        ("once() == [1, 2, 3]", "True"),
+        ("once() == [1, 2]", "False"),
+        ("once()[::-1] == [3, 2, 1]", "True"),
+        ("[once()[::-1]] == [[3, 2, 1]]", "True"),
+        // A slice and a list are of two kinds here, ordered as such.
+        ("once()[::-1] < [3, 2, 2]", "False"),
+        ("[3, 2, 1] in [once()[::-1]]", "True"),
+        ("{'a': once()} < {'a': range(1, 5)}", "True"),
+        ("[1] < [1, 2]", "True"),
+        ("[1, 2] <= [1]", "False"),
+        ("[1] < [1] + [2]", "True"),
+    ] {
+        let source = format!("{{{{ {source} }}}}");
+        let ctx = minijinja::context! {};
+        assert_eq!(plain.render_str(&source, &ctx).unwrap(), answer, "{source}");
+        assert_eq!(
+            checked.render_str(&source, &ctx).unwrap(),
+            answer,
+            "{source}"
+        );
+    }
+}
+
+/// An object with a text of its own shows no element, so `~` raises for none:
+/// `loop` holds an undefined `previtem`, a module whatever it sets.
+#[test]
+fn on_use_a_concatenation_raises_only_for_what_it_prints() {
+    let mut env = on_use();
+    env.set_undefined_behavior(UndefinedBehavior::Strict);
+    env.add_template("m", "{% set b = secret %}hello").unwrap();
+    assert_eq!(
+        render(&env, "{% for i in [1, 2] %}{{ 'x' ~ loop }} {% endfor %}").unwrap(),
+        "x<loop 0/2> x<loop 1/2> "
+    );
+    #[cfg(feature = "multi_template")]
+    assert_eq!(
+        render(&env, "{% import 'm' as m %}{{ 'x' ~ m }}").unwrap(),
+        "xhello"
+    );
+    // The check ends with the concatenation.
+    assert!(render(&env, "{{ 'x' ~ [nope] }}").is_err());
+    assert_eq!(
+        Value::from(vec![Value::UNDEFINED]).to_string(),
+        "[undefined]"
+    );
+}
+
+/// An undefined container answers any key with itself where undefined chains,
+/// so the key is not used. Measured on ansible-core 2.19.13.
+#[test]
+fn on_use_an_undefined_container_leaves_its_key_unread() {
+    let mut env = on_use();
+    env.set_undefined_behavior(UndefinedBehavior::StrictChainable);
+    let chained = "{{ nope[nope2] | default('D') }}";
+    assert_eq!(render(&env, chained).unwrap(), "D");
+    assert!(render(&env, "{{ {'a': 1}[nope] | default('D') }}").is_err());
+}
+
+/// An element that renders a template as it is read: what that render prints
+/// is not part of the text `~` writes.
+#[test]
+fn on_use_a_nested_render_is_not_part_of_what_is_written() {
+    #[derive(Debug)]
+    struct Lazy(&'static str);
+    impl minijinja::value::Object for Lazy {
+        fn repr(self: &std::sync::Arc<Self>) -> minijinja::value::ObjectRepr {
+            minijinja::value::ObjectRepr::Seq
+        }
+        fn get_value(self: &std::sync::Arc<Self>, key: &Value) -> Option<Value> {
+            let rendered = on_use().render_str(self.0, ()).ok().map(Value::from);
+            rendered.filter(|_| key.as_usize() == Some(0))
+        }
+        fn enumerate(self: &std::sync::Arc<Self>) -> minijinja::value::Enumerator {
+            minijinja::value::Enumerator::Seq(1)
+        }
+    }
+    let mut env = on_use();
+    env.set_undefined_behavior(UndefinedBehavior::Strict);
+    env.add_global(
+        "lazy",
+        Value::from_object(Lazy("{{ [nope] | string | length }}")),
+    );
+    let answer = render(&env, "{{ 'x' ~ lazy }}").unwrap();
+    assert_eq!(answer, "x['11']");
+    assert!(render(&env, "{{ 'x' ~ [lazy, nope] }}").is_err());
+}
+
+/// A parameter's default stands for an argument that was not given; an
+/// undefined one was. Measured on ansible-core 2.19.13.
+#[test]
+#[cfg(feature = "macros")]
+fn on_use_a_macro_default_does_not_replace_an_undefined_argument() {
+    let macros = "{% macro srv(n, port=80) %}{{ n }}:{{ port }}{% endmacro %}\
+         {% macro soft(b=2) %}{{ b | default('D') }}{% endmacro %}\
+         {% macro on(b) %}{{ soft(b) }}{% endmacro %}\
+         {% macro truth(b) %}{% if b %}y{% endif %}{% endmacro %}";
+    let mut env = on_use();
+    env.set_undefined_behavior(UndefinedBehavior::Strict);
+    for (call, answer) in [
+        ("srv()", None),
+        ("srv() ~ ''", None),
+        ("truth()", None),
+        ("srv('w')", Some("w:80")),
+        ("srv('w', 1)", Some("w:1")),
+        ("srv('w', nope)", None),
+        ("srv('w', port=nope)", None),
+        ("srv('w', 1 if false)", Some("w:")),
+        ("srv('w', port=(1 if false))", Some("w:")),
+        ("soft()", Some("2")),
+        ("soft(nope)", Some("D")),
+        ("soft(b=nope)", Some("D")),
+        ("on()", Some("D")),
+    ] {
+        let rendered = render(&env, &format!("{macros}{{{{ {call} }}}}"));
+        match answer {
+            Some(answer) => assert_eq!(rendered.unwrap(), answer, "{call}"),
+            None => assert!(rendered.is_err(), "{call}"),
+        }
+    }
+    // Without the switch the default applies to both, as it always did, and a
+    // missing `else` is as silent.
+    let mut strict = Environment::new();
+    strict.set_undefined_behavior(UndefinedBehavior::Strict);
+    let silent = "{% macro m(a) %}[{{ a }}]{% endmacro %}{{ m('x' if false) }}";
+    assert_eq!(render(&strict, silent).unwrap(), "[]");
+    let env = Environment::new();
+    let source = format!("{macros}{{{{ srv('w', nope) }}}}");
+    assert_eq!(render(&env, &source).unwrap(), "w:80");
+}
+
+/// Without the switch the operators answer as they always did.
+#[test]
+fn by_default_an_operator_compares_an_undefined_element() {
+    let mut env = Environment::new();
+    env.set_undefined_behavior(UndefinedBehavior::Strict);
+    let ctx = minijinja::context! {};
+    assert_eq!(
+        env.render_str("{{ [nope] == [1] }} {{ 1 in [nope] }}", &ctx)
+            .unwrap(),
+        "False False"
+    );
+    let source =
+        "{{ [nope] < [1] }} {{ 0 < 1 != [nope] }} {{ 'x' ~ [nope] }} {{ {nope: 1} | length }}";
+    assert_eq!(
+        env.render_str(source, &ctx).unwrap(),
+        "True True x[undefined] 1"
+    );
+}
+
+/// An undefined element fails only where the undefined behavior is strict; an
+/// invalid one always does.
+#[test]
+fn on_use_a_lenient_environment_compares_an_undefined_element() {
+    let env = on_use();
+    for (source, answer) in [
+        ("[X] == [1]", "False"),
+        ("5 in [X]", "False"),
+        ("[X] < [1]", "True"),
+        ("'x' ~ [X]", "x[undefined]"),
+        ("{X: 1} | length", "1"),
+    ] {
+        let source = format!("{{{{ {source} }}}}");
+        let undefined = render(&env, &source.replace('X', "nope"));
+        assert_eq!(undefined.unwrap(), answer, "{source}");
+        assert!(
+            failed(render(&env, &source.replace('X', "secret"))),
+            "{source}"
+        );
+    }
 }
 
 #[test]

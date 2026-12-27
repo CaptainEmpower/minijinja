@@ -271,7 +271,7 @@ impl UndefinedBehavior {
             // silent undefined doesn't error, even in strict mode
             (
                 UndefinedBehavior::Strict | UndefinedBehavior::StrictChainable,
-                &ValueRepr::Undefined(UndefinedType::Default),
+                &ValueRepr::Undefined(UndefinedType::Default | UndefinedType::Missing),
             ) => Err(Error::from(ErrorKind::UndefinedError)),
             _ => Ok(value.is_true()),
         }
@@ -296,7 +296,7 @@ impl UndefinedBehavior {
                 UndefinedBehavior::Strict
                 | UndefinedBehavior::SemiStrict
                 | UndefinedBehavior::StrictChainable,
-                &ValueRepr::Undefined(UndefinedType::Default),
+                &ValueRepr::Undefined(UndefinedType::Default | UndefinedType::Missing),
             ) => Err(Error::from(ErrorKind::UndefinedError)),
             _ => Ok(()),
         }
@@ -316,7 +316,7 @@ impl UndefinedBehavior {
                 UndefinedBehavior::Strict
                 | UndefinedBehavior::SemiStrict
                 | UndefinedBehavior::StrictChainable,
-                &ValueRepr::Undefined(UndefinedType::Default),
+                &ValueRepr::Undefined(UndefinedType::Default | UndefinedType::Missing),
             ) => Err(Error::from(ErrorKind::UndefinedError)),
             _ => Ok(()),
         }
