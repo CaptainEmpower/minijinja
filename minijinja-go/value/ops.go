@@ -168,9 +168,8 @@ func repeatIterable(seq Value, n int64) (Value, error) {
 func (v Value) Div(other Value) (Value, error) {
 	if f1, ok := v.AsFloat(); ok {
 		if f2, ok := other.AsFloat(); ok {
-			// Float division by zero returns inf/-inf/NaN like Rust
-			// Only error on integer division by zero
-			if f2 == 0 && isActualInt(v) && isActualInt(other) {
+			// A zero divisor raises, as in Python, for floats as for ints.
+			if f2 == 0 {
 				return Undefined(), fmt.Errorf("division by zero")
 			}
 			return FromFloat(f1 / f2), nil
@@ -204,7 +203,12 @@ func (v Value) Rem(other Value) (Value, error) {
 			if i2 == 0 {
 				return Undefined(), fmt.Errorf("modulo by zero")
 			}
-			return FromInt(i1 % i2), nil
+			// Python's remainder takes the divisor's sign: 5 % -3 is -1.
+			r := i1 % i2
+			if r != 0 && (r < 0) != (i2 < 0) {
+				r += i2
+			}
+			return FromInt(r), nil
 		}
 	}
 	if f1, ok := v.AsFloat(); ok {
@@ -212,7 +216,16 @@ func (v Value) Rem(other Value) (Value, error) {
 			if f2 == 0 {
 				return Undefined(), fmt.Errorf("modulo by zero")
 			}
-			return FromFloat(math.Mod(f1, f2)), nil
+			// CPython's float_divmod: the remainder takes the divisor's sign.
+			r := math.Mod(f1, f2)
+			if r != 0 {
+				if (f2 < 0) != (r < 0) {
+					r += f2
+				}
+			} else {
+				r = math.Copysign(0, f2)
+			}
+			return FromFloat(r), nil
 		}
 	}
 	return Undefined(), fmt.Errorf("cannot modulo %s by %s", v.Kind(), other.Kind())
