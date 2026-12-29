@@ -17,7 +17,7 @@ use crate::error::{attach_basic_debug_info, Error};
 use crate::output::{Output, WriteWrapper};
 use crate::syntax::SyntaxConfig;
 use crate::utils::AutoEscape;
-use crate::value::Value;
+use crate::value::{Value, ValueKind};
 use crate::vm::{prepare_blocks, Context, State, Vm};
 
 /// Callback for auto escape determination
@@ -195,9 +195,10 @@ impl<'env, 'source> Template<'env, 'source> {
     ///
     /// With [`Environment::set_native_captures`] on, the second element is
     /// the value the template emitted when its whole output was that one
-    /// value and the value is not a string --- Jinja2's native `concat` at the
-    /// top level. It is `None` otherwise, and always `None` with native
-    /// captures off.
+    /// value --- Jinja2's native `concat` at the top level. A string is
+    /// answered only where it is the template's text, and is then the very
+    /// string the template was given. It is `None` otherwise, and always
+    /// `None` with native captures off.
     ///
     /// ```
     /// # use minijinja::{Environment, context, value::Value};
@@ -218,6 +219,8 @@ impl<'env, 'source> Template<'env, 'source> {
         let mut out = Output::new(&mut rv);
         ok!(self._eval(Value::from_serialize(&ctx), &mut out));
         let value = out.sole_value();
+        let value =
+            value.filter(|value| value.kind() != ValueKind::String || value.as_str() == Some(&rv));
         Ok((rv, value))
     }
 
