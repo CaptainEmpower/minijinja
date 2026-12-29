@@ -677,9 +677,11 @@ impl<'source> Environment<'source> {
     /// It applies to every captured body --- `{% set %}` blocks, macro and
     /// `caller()` bodies, filter blocks --- and to the template as a whole.
     ///
-    /// With this set, a capture answers its sole emitted value when the value
-    /// is not a string and nothing else was written into the capture, and a
-    /// macro call does the same. [`Template::render_with_value`] answers the
+    /// With this set, a capture answers its sole emitted value when nothing
+    /// else was written into the capture, and a macro call does the same. A
+    /// string is its own text, so there it is only the same allocation that is
+    /// answered rather than an equal one; where escaping changed it, or its
+    /// safety would, the text is answered as it is by default. [`Template::render_with_value`] answers the
     /// template's own sole value. Measured on ansible-core 2.19.13:
     /// `{% set x %}{{ 5 }}{% endset %}{{ x + 1 }}` is `6`, where the default
     /// --- a captured body is always its text --- refuses `"5" + 1`.

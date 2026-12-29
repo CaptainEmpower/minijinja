@@ -3,7 +3,7 @@ use std::{fmt, io};
 
 use crate::error::{Error, ErrorKind};
 use crate::utils::AutoEscape;
-use crate::value::Value;
+use crate::value::{Value, ValueKind};
 
 /// How should output be captured?
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -107,8 +107,8 @@ impl<'a> Output<'a> {
         }
     }
 
-    /// The root frame's sole value, if its whole output was one value that
-    /// is not a string.
+    /// The root frame's sole value, if its whole output was one value. A
+    /// string is not necessarily its text: see [`answers`].
     pub(crate) fn sole_value(&mut self) -> Option<Value> {
         match self.frames.first_mut() {
             Some(frame) => native(std::mem::take(&mut frame.written)),
@@ -131,7 +131,7 @@ impl<'a> Output<'a> {
     /// Ends capturing and returns the captured string as value.
     ///
     /// With native captures tracked, a capture whose whole output was one
-    /// value that is not a string returns that value instead.
+    /// value returns that value instead.
     pub(crate) fn end_capture(&mut self, auto_escape: AutoEscape) -> Value {
         let sole = if self.frames.len() > 1 {
             self.frames.pop().and_then(|frame| native(frame.written))
@@ -139,6 +139,12 @@ impl<'a> Output<'a> {
             None
         };
         let rv = if let Some(captured) = self.capture_stack.pop().unwrap() {
+            if let Some(value) = sole {
+                if answers(&value, &captured, auto_escape) {
+                    self.retarget();
+                    return value;
+                }
+            }
             if !matches!(auto_escape, AutoEscape::None) {
                 Value::from_safe_string(captured)
             } else {
@@ -148,10 +154,7 @@ impl<'a> Output<'a> {
             Value::UNDEFINED
         };
         self.retarget();
-        match sole {
-            Some(value) if !rv.is_undefined() => value,
-            _ => rv,
-        }
+        rv
     }
 
     fn retarget(&mut self) {
@@ -211,9 +214,20 @@ impl fmt::Write for Output<'_> {
     }
 }
 
-/// A frame's native result: its sole value, unless that is a string --- a
-/// string is its own text, and answering the text keeps a safe string safe ---
-/// or undefined, which a lenient engine renders as nothing.
+/// Whether a body that wrote `text` answers `value`, its sole value.
+///
+/// Always, unless it is a string: then only where the string is what the body
+/// answers anyway, text and safety both. The answer is equal either way; with
+/// the value itself, a caller that knows a string by its allocation
+/// ([`Value::as_str`]'s address) knows it still.
+pub(crate) fn answers(value: &Value, text: &str, auto_escape: AutoEscape) -> bool {
+    value.kind() != ValueKind::String
+        || value.as_str() == Some(text)
+            && value.is_safe() != matches!(auto_escape, AutoEscape::None)
+}
+
+/// A frame's native result: its sole value, unless that is undefined, which a
+/// lenient engine renders as nothing.
 ///
 /// A frame that wrote nothing at all is `none`, as Jinja2's native `concat`
 /// answers `None` for an empty node list: an empty `{% set %}` block, an
@@ -222,14 +236,7 @@ impl fmt::Write for Output<'_> {
 fn native(written: Written) -> Option<Value> {
     match written {
         Written::Nothing => Some(Value::from(())),
-        Written::Sole(value)
-            if !matches!(
-                value.kind(),
-                crate::value::ValueKind::String | crate::value::ValueKind::Undefined
-            ) =>
-        {
-            Some(value)
-        }
+        Written::Sole(value) if !value.is_undefined() => Some(value),
         _ => None,
     }
 }

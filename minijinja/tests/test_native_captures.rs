@@ -124,7 +124,8 @@ fn the_template_answers_its_own_sole_value() {
         render(&env, "{% for i in [1] %}{{ [i, n] }}{% endfor %}").1,
         Some(Value::from(vec![1, 5]))
     );
-    for source in ["{{ n }} ", "{{ n }}{{ n }}", "{{ 'n' }}", "5"] {
+    assert_eq!(render(&env, "{{ 'n' }}").1, Some(Value::from("n")));
+    for source in ["{{ n }} ", "{{ n }}{{ n }}", "{{ 'n' }}{{ '' }}", "5"] {
         assert_eq!(render(&env, source).1, None, "{source}");
     }
 }
@@ -173,4 +174,67 @@ fn an_empty_capture_is_none() {
         kind_of("{% set x %} {% endset %}{{ x }}"),
         ValueKind::String
     );
+}
+
+/// A body whose whole output is one string answers that very string: a caller
+/// that knows a string by its allocation, as one keeping what each secret was
+/// encrypted as does, knows it still.
+#[test]
+fn a_body_of_one_string_answers_the_string_itself() {
+    let env = native_env();
+    let secret: std::sync::Arc<str> = "a string long enough not to be kept inline".into();
+    let is_it = |source: &str| {
+        let (text, value) = env
+            .template_from_str(source)
+            .unwrap()
+            .render_with_value(context! { s => Value::from(secret.clone()) })
+            .unwrap();
+        value.is_some_and(|value| {
+            let answered = value.as_str().unwrap();
+            assert_eq!(answered, text, "{source}");
+            answered.as_ptr() == secret.as_ptr()
+        })
+    };
+    for source in [
+        "{{ s }}",
+        "{% if true %}{{ s }}{% endif %}",
+        "{% set x %}{{ s }}{% endset %}{{ x }}",
+        "{% macro m(x) %}{{ x }}{% endmacro %}{{ m(s) }}",
+        "{% macro m() %}{{ caller() }}{% endmacro %}{% call m() %}{{ s }}{% endcall %}",
+        "{% filter default('x') %}{{ s }}{% endfilter %}",
+    ] {
+        assert!(is_it(source), "{source}");
+    }
+    for source in [
+        "{{ s }}{{ '' }}",
+        "{% set x %}{{ '' }}{{ s }}{% endset %}{{ x }}",
+        "{% set x %}{{ s }} {% endset %}{{ x }}",
+        "{% macro m(x) %}{{ x ~ '' }}{% endmacro %}{{ m(s) }}",
+    ] {
+        assert!(!is_it(source), "{source}");
+    }
+}
+
+/// Escaping decides what a captured string is, native captures or not.
+#[test]
+fn a_captured_string_keeps_its_text_and_its_safety() {
+    for native in [false, true] {
+        let mut env = Environment::new();
+        env.set_native_captures(native);
+        env.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
+        let text = |source: &str| render(&env, source).0;
+        for (printed, once) in [("'<b>'", "&lt;b&gt;"), ("'<b>'|safe", "<b>"), ("'b'", "b")] {
+            for source in [
+                format!("{{% set x %}}{{{{ {printed} }}}}{{% endset %}}{{{{ x }}}}|{{{{ x is safe }}}}"),
+                format!("{{% macro m() %}}{{{{ {printed} }}}}{{% endmacro %}}{{{{ m() }}}}|{{{{ m() is safe }}}}"),
+            ] {
+                assert_eq!(text(&source), format!("{once}|True"), "{native} {source}");
+            }
+        }
+        env.set_auto_escape_callback(|_| minijinja::AutoEscape::None);
+        assert_eq!(
+            render(&env, "{% set x %}{{ 'b'|safe }}{% endset %}{{ x is safe }}").0,
+            "False"
+        );
+    }
 }

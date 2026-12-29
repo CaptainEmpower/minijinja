@@ -3,7 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::error::{Error, ErrorKind};
-use crate::output::Output;
+use crate::output::{answers, Output};
 use crate::utils::AutoEscape;
 use crate::value::{Enumerator, Kwargs, Object, UndefinedType, Value, ValueRepr};
 use crate::vm::state::State;
@@ -141,12 +141,15 @@ impl Object for Macro {
             caller,
             arg_values
         ));
+        let sole = out.sole_value();
         // With native captures, a body whose whole output was one value
         // answers that value, as Jinja2's native `concat` does. A macro ---
         // one defined in the body among them --- is still answered as text,
         // which keeps the property described above.
-        if let Some(value) = out.sole_value() {
-            if value.downcast_object_ref::<Macro>().is_none() {
+        if let Some(value) = sole {
+            if value.downcast_object_ref::<Macro>().is_none()
+                && answers(&value, &rv, state.auto_escape())
+            {
                 return Ok(value);
             }
         }
