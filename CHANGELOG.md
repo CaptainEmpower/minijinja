@@ -4,6 +4,7 @@ All notable changes to MiniJinja are documented here.
 
 ## Unreleased
 
+* `/`, `//` and `%` divide as Python does. A zero divisor is an error for each of them, ints and floats alike: `/` answered an infinity or a NaN, and `//` and `%` of a float did too. `//` rounds the quotient towards negative infinity and `%` gives the divisor's sign, so `5 // -3` is `-2` and `5 % -3` is `-1`, where they divided Euclidean and gave `-1` and `2`.
 * With `Environment::set_native_captures`, a capture or macro whose whole output is one string answers that string itself, not an equal copy, and `Template::render_with_value` answers it too. Nothing renders differently; a caller that knows a string by its allocation no longer loses it in a `{% set %}` block.
 * With `Environment::set_invalid_raises_on_use`, `==`, `!=`, the orderings, `in` and `~` on a list or mapping raise for an invalid element they reach, and for an undefined one where the undefined behavior is strict, instead of comparing or printing it. A mapping built with such a key raises too, as does a subscript with an undefined one, and a macro parameter given an undefined argument is undefined instead of its default.
 * A loop over a string knows its length, as Jinja2's does: `loop.length`, `loop.revindex` and `loop.revindex0` are defined there, and `loop.last` is true on the last character. A string's iterator now reports an exact size hint.
