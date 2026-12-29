@@ -317,7 +317,6 @@ pub fn add(lhs: &Value, rhs: &Value) -> Result<Value, Error> {
 }
 
 math_binop!(sub, checked_sub, -);
-math_binop!(rem, checked_rem_euclid, %);
 
 pub fn mul(lhs: &Value, rhs: &Value) -> Result<Value, Error> {
     if let Some((s, n)) = lhs
@@ -395,29 +394,96 @@ fn repeat_iterable(n: &Value, seq: &DynObject) -> Result<Value, Error> {
     }))
 }
 
+/// Implements `/` as Python does: always a float, and a zero divisor is an
+/// error rather than an infinity or a NaN.
 pub fn div(lhs: &Value, rhs: &Value) -> Result<Value, Error> {
-    fn do_it(lhs: &Value, rhs: &Value) -> Option<Value> {
-        let a = some!(as_f64(lhs, true));
-        let b = some!(as_f64(rhs, true));
-        Some((a / b).into())
+    let (Some(a), Some(b)) = (as_f64(lhs, true), as_f64(rhs, true)) else {
+        return Err(impossible_op("/", lhs, rhs));
+    };
+    if b == 0.0 {
+        return Err(failed_op("/", lhs, rhs));
     }
-    do_it(lhs, rhs).ok_or_else(|| impossible_op("/", lhs, rhs))
+    Ok((a / b).into())
 }
 
+/// Implements `//` as Python does: the quotient rounded towards negative
+/// infinity, so `5 // -3` is `-2`; a zero divisor is an error.
 pub fn int_div(lhs: &Value, rhs: &Value) -> Result<Value, Error> {
     match coerce(lhs, rhs, true) {
-        Some(CoerceResult::I128(a, b)) => {
-            if b != 0 {
-                a.checked_div_euclid(b)
-                    .ok_or_else(|| failed_op("//", lhs, rhs))
-                    .map(int_as_value)
-            } else {
-                Err(failed_op("//", lhs, rhs))
-            }
-        }
-        Some(CoerceResult::F64(a, b)) => Ok(a.div_euclid(b).into()),
+        Some(CoerceResult::I128(a, b)) => floor_div(a, b)
+            .ok_or_else(|| failed_op("//", lhs, rhs))
+            .map(int_as_value),
+        Some(CoerceResult::F64(a, b)) => float_divmod(a, b)
+            .map(|(quotient, _)| quotient.into())
+            .ok_or_else(|| failed_op("//", lhs, rhs)),
         _ => Err(impossible_op("//", lhs, rhs)),
     }
+}
+
+/// Implements `%` as Python does: the remainder takes the divisor's sign,
+/// so `5 % -3` is `-1`; a zero divisor is an error.
+pub fn rem(lhs: &Value, rhs: &Value) -> Result<Value, Error> {
+    match coerce(lhs, rhs, true) {
+        Some(CoerceResult::I128(a, b)) => floor_rem(a, b)
+            .ok_or_else(|| failed_op("%", lhs, rhs))
+            .map(int_as_value),
+        Some(CoerceResult::F64(a, b)) => float_divmod(a, b)
+            .map(|(_, remainder)| remainder.into())
+            .ok_or_else(|| failed_op("%", lhs, rhs)),
+        _ => Err(impossible_op("%", lhs, rhs)),
+    }
+}
+
+/// Python's integer `//`: `None` for a zero divisor or an overflow.
+fn floor_div(a: i128, b: i128) -> Option<i128> {
+    let quotient = a.checked_div(b)?;
+    if a % b != 0 && (a < 0) != (b < 0) {
+        quotient.checked_sub(1)
+    } else {
+        Some(quotient)
+    }
+}
+
+/// Python's integer `%`: `None` for a zero divisor.
+fn floor_rem(a: i128, b: i128) -> Option<i128> {
+    if b == -1 {
+        return Some(0);
+    }
+    let remainder = a.checked_rem(b)?;
+    if remainder != 0 && (remainder < 0) != (b < 0) {
+        Some(remainder + b)
+    } else {
+        Some(remainder)
+    }
+}
+
+/// CPython's `float_divmod` (`Objects/floatobject.c`): the floored quotient
+/// and the remainder with the divisor's sign, `None` for a zero divisor.
+fn float_divmod(vx: f64, wx: f64) -> Option<(f64, f64)> {
+    if wx == 0.0 {
+        return None;
+    }
+    let mut remainder = vx % wx;
+    let mut div = (vx - remainder) / wx;
+    if remainder != 0.0 {
+        if (wx < 0.0) != (remainder < 0.0) {
+            remainder += wx;
+            div -= 1.0;
+        }
+    } else {
+        remainder = 0.0f64.copysign(wx);
+    }
+    let quotient = if div != 0.0 {
+        let floor = div.floor();
+        if div - floor > 0.5 {
+            floor + 1.0
+        } else {
+            floor
+        }
+    } else {
+        0.0f64.copysign(vx / wx)
+    };
+    Some((quotient, remainder))
 }
 
 /// Implements a binary `pow` operation on values.
@@ -677,6 +743,54 @@ mod tests {
             sub(&Value::from(2), &Value::from(1)).unwrap(),
             Value::from(1)
         );
+    }
+
+    #[test]
+    fn test_python_division() {
+        // Values from CPython 3.13.
+        let ints = [
+            (5, -3, -2, -1),
+            (-5, 3, -2, 1),
+            (-7, -2, 3, -1),
+            (7, 2, 3, 1),
+            (6, -3, -2, 0),
+        ];
+        for (a, b, quotient, remainder) in ints {
+            let (a, b) = (Value::from(a), Value::from(b));
+            assert_eq!(
+                int_div(&a, &b).unwrap(),
+                Value::from(quotient),
+                "{a} // {b}"
+            );
+            assert_eq!(rem(&a, &b).unwrap(), Value::from(remainder), "{a} % {b}");
+        }
+        let floats = [
+            (5.5, -2.0, -3.0, -0.5),
+            (-5.5, 2.0, -3.0, 0.5),
+            (7.5, 2.0, 3.0, 1.5),
+        ];
+        for (a, b, quotient, remainder) in floats {
+            let (a, b) = (Value::from(a), Value::from(b));
+            assert_eq!(
+                int_div(&a, &b).unwrap(),
+                Value::from(quotient),
+                "{a} // {b}"
+            );
+            assert_eq!(rem(&a, &b).unwrap(), Value::from(remainder), "{a} % {b}");
+        }
+        assert_eq!(float_divmod(-0.0, 5.0), Some((-0.0, 0.0)));
+        assert_eq!(
+            rem(&Value::from(i128::MIN), &Value::from(-1)).unwrap(),
+            Value::from(0)
+        );
+        assert!(int_div(&Value::from(i128::MIN), &Value::from(-1)).is_err());
+        for zero in [Value::from(0), Value::from(0.0)] {
+            for lhs in [Value::from(1), Value::from(0.0), Value::from(5.5)] {
+                assert!(div(&lhs, &zero).is_err(), "{lhs} / {zero}");
+                assert!(int_div(&lhs, &zero).is_err(), "{lhs} // {zero}");
+                assert!(rem(&lhs, &zero).is_err(), "{lhs} % {zero}");
+            }
+        }
     }
 
     #[test]

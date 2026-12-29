@@ -37,7 +37,7 @@ clap = { version = "4.3.21", default-features = false, features = [
     "usage",
     "error-context",
 ] }
-minijinja = { version = "=2.24.2", path = "../minijinja", features = [
+minijinja = { version = "=2.24.3", path = "../minijinja", features = [
     "loader",
     "json",
     "urlencode",

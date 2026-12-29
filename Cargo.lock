@@ -1945,7 +1945,7 @@ dependencies = [
 
 [[package]]
 name = "minijinja"
-version = "2.24.2"
+version = "2.24.3"
 dependencies = [
  "aho-corasick",
  "indexmap",
